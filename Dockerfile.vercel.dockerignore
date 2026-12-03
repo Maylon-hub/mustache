@@ -16,5 +16,3 @@ mustache/**/__pycache__/
 mustache/**/.env*
 !deploy/
 !deploy/vercel_preview.py
-!deploy/templates/
-!deploy/templates/vercel_preview.html

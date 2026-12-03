@@ -35,9 +35,18 @@ jobs:
           assert health["native_extensions"] == ["core_sg._mst_kruskal", "core_sg._reweight"]
           '
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F 'Run Iris example'
-          curl --fail --silent --show-error --max-time 90 -X POST http://127.0.0.1:8080/iris > iris.html
-          grep -F 'HAI Similarity Matrix' iris.html
-          grep -F '<th scope="row">10</th>' iris.html
+          curl --fail --silent --show-error --max-time 90 -X POST http://127.0.0.1:8080/batch > iris.json
+          python -c '
+          import json
+          from pathlib import Path
+
+          iris = json.loads(Path("iris.json").read_text())
+          assert iris["analysis"]["ordered_mpts"] == [2, 4, 6, 8, 10]
+          assert len(iris["analysis"]["hai_matrix"]) == 5
+          assert iris["results"]["10"]["condensed_tree"]
+          '
+          curl --fail --silent --show-error http://127.0.0.1:8080/api/hierarchies/10/points/0 > point.json
+          python -c 'import json; assert json.load(open("point.json"))["mpts"] == 10'
           test "$(curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/projects)" = 404
       - name: Test full local dashboard
         run: |

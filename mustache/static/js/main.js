@@ -30,7 +30,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('[data-mustache-setting]').forEach(field => {
         if (settings[field.dataset.mustacheSetting] !== undefined) field.value = settings[field.dataset.mustacheSetting];
     });
-    if (form) {
+    if (form?.elements.algorithm) {
         const updateMetrics = () => {
             const metric = form.elements.metric;
             const choices = window.mustacheSupportedMetrics?.[form.elements.algorithm.value] || [];
@@ -71,7 +71,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const field = form.elements.namedItem(key);
             if (field && field.type !== 'file') field.value = value ?? '';
         });
-        if (form) {
+        if (form?.elements.min_cluster_size_mode) {
             const explicit = params.min_cluster_size_mode === 'explicit';
             form.elements.min_cluster_size_mode.value = explicit ? 'explicit' : 'automatic';
             form.elements.min_cluster_size.disabled = !explicit;
@@ -431,7 +431,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!response.ok) throw new Error(data.error || 'Unable to run batch.');
             analysisGeneration++; cutSequence++; selected.clear(); manualGroups = []; representativeSignature = '';
             analysis = data.analysis; results = data.results; params = data.params; metadata = {};
-            $('#batchConfigModal').modal('hide');
+            if (document.getElementById('batchConfigModal')) $('#batchConfigModal').modal('hide');
             await renderAnalysis();
         } catch (error) { alert('Batch error: ' + error.message); }
         finally { clearInterval(interval); button.disabled = false; button.innerHTML = original; }

@@ -1,4 +1,5 @@
-from flask import Blueprint, render_template, request, jsonify, send_file, Response
+from flask import Blueprint, current_app, g, has_request_context, render_template, request, jsonify, send_file, Response
+from werkzeug.local import LocalProxy
 import pandas as pd
 import time
 from .core import run_clustering
@@ -15,11 +16,20 @@ main = Blueprint('main', __name__)
 # In-memory session store for local interactive GUI sessions (single-worker server).
 # Note: For multi-worker production deployments (e.g. gunicorn -w 4), session state
 # should be backed by a persistent key-value store like Redis or file-based caching.
-SESSION_DATA = {
+_LOCAL_SESSION_DATA = {
     'meta_linkage': None,
     'hai_matrix': None,
     'ordered_mpts': None
 }
+
+
+def _analysis_state():
+    if has_request_context():
+        return g.get('mustache_analysis', _LOCAL_SESSION_DATA)
+    return _LOCAL_SESSION_DATA
+
+
+SESSION_DATA = LocalProxy(_analysis_state)
 
 @main.route('/')
 def index():
@@ -30,9 +40,10 @@ def index():
             'hai_matrix': None,
             'ordered_mpts': None
         })
-    project_id = request.args.get('project_id', '')
-    sample_dataset = request.args.get('sample_dataset', '')
-    return render_template('index.html', project_id=project_id, sample_dataset=sample_dataset, supported_metrics=SUPPORTED_METRICS)
+    hosted_preview = current_app.config.get('MUSTACHE_HOSTED_PREVIEW', False)
+    project_id = '' if hosted_preview else request.args.get('project_id', '')
+    sample_dataset = '' if hosted_preview else request.args.get('sample_dataset', '')
+    return render_template('index.html', project_id=project_id, sample_dataset=sample_dataset, supported_metrics=SUPPORTED_METRICS, hosted_preview=hosted_preview)
 
 @main.route('/datasets')
 def datasets_page():
@@ -255,6 +266,57 @@ def upload_file():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+def build_batch_snapshot(df, dataset_name, min_mpts, max_mpts, step, *,
+                         metric, algorithm, min_cluster_size=None, size_mode='automatic',
+                         csv_header='present', started_at=None):
+    from .core.batch import analyze_batch_results
+
+    start = time.time() if started_at is None else started_at
+    results = run_batch_clustering(df, min_mpts, max_mpts, step, metric=metric,
+                                   algorithm=algorithm, min_cluster_size=min_cluster_size)
+    analysis = analyze_batch_results(results)
+    exec_time = round(time.time() - start, 4)
+    analysis.update(selection_mode='automatic', cut_threshold=None)
+    params = {
+        'min_mpts': min_mpts, 'max_mpts': max_mpts, 'step': step,
+        'metric': metric, 'algorithm': algorithm,
+        'min_cluster_size_mode': size_mode, 'min_cluster_size': min_cluster_size,
+        'dataset_name': dataset_name, 'n_samples': len(df),
+        'execution_time': exec_time, 'csv_header': csv_header,
+    }
+    state = {
+        'meta_linkage': analysis.get('meta_linkage'),
+        'hai_matrix': analysis.get('hai_matrix'),
+        'ordered_mpts': analysis.get('ordered_mpts'),
+        'meta_labels': analysis.get('meta_labels'),
+        'last_medoids': analysis.get('medoids'),
+        'outliers': analysis.get('outliers', []),
+        'meta_dendrogram_json': analysis.get('meta_dendrogram_json'),
+        'hai_computation': analysis.get('hai_computation'),
+        'selected_mpts': [],
+        'manual_groups': [],
+        'explorer_selection': {},
+        'selection_mode': 'automatic',
+        'cut_threshold': None,
+        'times': analysis.get('times', {}),
+        'automatic_partition': {key: analysis[key] for key in ('meta_labels', 'medoids', 'outliers')},
+        'results': results,
+        'raw_data': df,
+        'cut_cache': {},
+        'dataset_name': dataset_name,
+        'params': params,
+    }
+    payload = {
+        'message': 'Batch clustering successful',
+        'range': {'min': min_mpts, 'max': max_mpts, 'step': step},
+        'results': results,
+        'analysis': {key: value for key, value in analysis.items() if key != 'meta_linkage'},
+        'execution_time': exec_time,
+        'params': params,
+    }
+    return state, payload
+
+
 @main.route('/batch', methods=['POST'])
 def batch_process():
     sample_dataset = request.form.get('sample_dataset', '').strip()
@@ -301,64 +363,15 @@ def batch_process():
         else:
             min_cluster_size = None
         
-        # Run batch clustering
-        results = run_batch_clustering(df, min_mpts, max_mpts, step, metric=metric,
-                                       algorithm=algorithm, min_cluster_size=min_cluster_size)
-        
-        # Run meta-analysis
-        from .core.batch import analyze_batch_results
-        analysis = analyze_batch_results(results)
-        exec_time = round(time.time() - start_time, 4)
-        analysis['selection_mode'] = 'automatic'
-        analysis['cut_threshold'] = None
-        
-        # Store for dynamic cuts and export
-        SESSION_DATA['meta_linkage'] = analysis.get('meta_linkage')
-        SESSION_DATA['hai_matrix'] = analysis.get('hai_matrix')
-        SESSION_DATA['ordered_mpts'] = analysis.get('ordered_mpts')
-        SESSION_DATA['meta_labels'] = analysis.get('meta_labels')
-        SESSION_DATA['last_medoids'] = analysis.get('medoids')
-        SESSION_DATA['outliers'] = analysis.get('outliers', [])
-        SESSION_DATA['meta_dendrogram_json'] = analysis.get('meta_dendrogram_json')
-        SESSION_DATA['hai_computation'] = analysis.get('hai_computation')
-        SESSION_DATA['selected_mpts'] = []
-        SESSION_DATA['manual_groups'] = []
-        SESSION_DATA['explorer_selection'] = {}
-        SESSION_DATA['selection_mode'] = 'automatic'
-        SESSION_DATA['cut_threshold'] = None
-        SESSION_DATA['times'] = analysis.get('times', {})
-        SESSION_DATA['automatic_partition'] = {key: analysis[key] for key in ('meta_labels', 'medoids', 'outliers')}
-        SESSION_DATA['results'] = results
-        SESSION_DATA['raw_data'] = df
-        SESSION_DATA['cut_cache'] = {}
-        SESSION_DATA['dataset_name'] = dataset_name
-        SESSION_DATA['params'] = {
-            'min_mpts': min_mpts,
-            'max_mpts': max_mpts,
-            'step': step,
-            'metric': metric,
-            'algorithm': algorithm
-        }
-        SESSION_DATA['params'].update(min_cluster_size_mode=size_mode,
-                                      min_cluster_size=min_cluster_size)
-        SESSION_DATA['params'].update(dataset_name=dataset_name, n_samples=len(df), execution_time=exec_time)
-        SESSION_DATA['params']['csv_header'] = request.form.get('csv_header', 'auto') if not sample_dataset else 'present'
-        
-        # Remove meta_linkage from JSON response since we don't need to send the large matrix
-        if 'meta_linkage' in analysis:
-            del analysis['meta_linkage']
-        
-        
-        return jsonify({
-            'message': 'Batch clustering successful',
-            'range': {'min': min_mpts, 'max': max_mpts, 'step': step},
-            'results': results,
-            'analysis': analysis,
-            'execution_time': exec_time,
-            'params': SESSION_DATA['params']
-        })
+        csv_header = 'present' if sample_dataset else request.form.get('csv_header', 'auto')
+        state, payload = build_batch_snapshot(
+            df, dataset_name, min_mpts, max_mpts, step, metric=metric,
+            algorithm=algorithm, min_cluster_size=min_cluster_size, size_mode=size_mode,
+            csv_header=csv_header, started_at=start_time,
+        )
+        SESSION_DATA.update(state)
+        return jsonify(payload)
 
-        
     except (ValueError, KeyError) as e:
         return jsonify({'error': str(e)}), 400
     except Exception as e:
